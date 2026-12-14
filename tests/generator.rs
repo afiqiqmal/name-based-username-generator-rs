@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use name_based_username_generator::{NameOrder, NameParser, Separator, UsernameGenerator};
+use name_based_username_generator::{Name, NameOrder, NameParser, Separator, UsernameGenerator};
 
 fn make() -> UsernameGenerator {
     UsernameGenerator::new()
@@ -331,4 +331,75 @@ fn parser_is_usable_alone() {
     let parsed = NameParser::new().parse("Dr. Ludwig van Beethoven", NameOrder::Auto);
     assert_eq!(parsed.given, "Ludwig");
     assert_eq!(parsed.family.as_deref(), Some("van Beethoven"));
+}
+
+#[test]
+fn name_parts() {
+    let cases = [
+        ("Ahmad Hakim", "Ismail", "ahmad.ismail"),
+        ("Ahmad Hakim", "bin Ismail", "ahmad.hakim"),
+        ("Siti Aminah", "binti", "siti.aminah"),
+        ("Muthu", "a/l Raman", "muthu.raman"),
+        ("Wei Ming", "Tan", "weiming.tan"),
+        ("Văn An", "Nguyễn", "an.nguyen"),
+        ("小明", "王", "xiaoming.wang"),
+        ("민준", "김", "minjun.kim"),
+        ("たろう", "やまだ", "taro.yamada"),
+        ("László", "Nagy", "laszlo.nagy"),
+        ("Lee", "Kim", "lee.kim"),
+        ("Ana", "García López", "ana.garcialopez"),
+        ("Ludwig", "van Beethoven", "ludwig.vanbeethoven"),
+        ("Dr. John", "Smith, PhD", "john.smith"),
+        ("Abdul Rahman", "Yaacob", "abdulrahman.yaacob"),
+        ("Siti", "", "siti"),
+        ("", "Ismail", "ismail"),
+        (" ", "", "user1"),
+    ];
+    let generator = make().separator(Separator::Dot);
+    for (given, family, expected) in cases {
+        assert_eq!(
+            generator.generate(Name::parts(given, family)).unwrap(),
+            expected,
+            "{given} / {family}"
+        );
+    }
+}
+
+#[test]
+fn name_parts_do_not_follow_name_order() {
+    let generator = make().order(NameOrder::FamilyFirst);
+    assert_eq!(
+        generator.generate(Name::parts("László", "Nagy")).unwrap(),
+        "laszlonagy"
+    );
+    assert_eq!(
+        generator.suggest(Name::parts("John", "Smith"), 2),
+        ["johnsmith", "jsmith"]
+    );
+    assert_eq!(
+        generator
+            .parse(Name::parts("John", "Smith"))
+            .family
+            .as_deref(),
+        Some("Smith")
+    );
+}
+
+#[test]
+fn full_name_from_string() {
+    let name = String::from("John Smith");
+    assert_eq!(make().generate(&name).unwrap(), "johnsmith");
+}
+
+#[test]
+fn unavailable_name_parts_are_named_in_the_message() {
+    let error = make()
+        .max_attempts(3)
+        .taken(|_| true)
+        .generate(Name::parts("John", "Smith"))
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "No available username for \"John Smith\" after 3 attempts."
+    );
 }

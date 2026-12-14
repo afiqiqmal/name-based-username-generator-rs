@@ -62,6 +62,9 @@ static NICKNAMES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\([^)]*\)|\[[^\]]*\]|"[^"]*"|“[^”]*”"#).unwrap());
 static QUOTED_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^['‘][^'’\s]+['’]$").unwrap());
 static MIDDLE_DOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*[·・•‧･]\s*").unwrap());
+static PART_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*[·・•‧･,]\s*").unwrap());
+static CJK_GIVEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{Han}\p{Hangul}\p{Hiragana}\p{Katakana}ー ]+$").unwrap());
 static CJK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Han}\p{Hangul}\p{Hiragana}\p{Katakana}]").unwrap());
 static NOT_ROMAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{Latin}\s\-'’.]").unwrap());
@@ -96,6 +99,57 @@ impl NameParser {
         Self
     }
 
+    /// A name whose parts come from separate given-name and family-name fields: which part is
+    /// the family name is not guessed. Titles and degrees are still removed, a family name
+    /// written "bin Ismail" is a father's name, and a Chinese, Korean, Japanese or Vietnamese
+    /// given name keeps all its syllables ("Wei Ming" with "Tan" is weiming.tan).
+    pub fn parse_parts(&self, given: &str, family: &str) -> ParsedName {
+        let given = part_tokens(given);
+        let family = part_tokens(family);
+
+        if given.is_empty() {
+            return ParsedName::new(family.join(" "));
+        }
+
+        // "bin Ismail", "a/l Muthu" in the family-name field.
+        if family.first().is_some_and(|t| is_connector(t)) {
+            let father = father_name(family[1..].to_vec());
+            let (first, middle) = take_given(&given);
+            let mut parsed = ParsedName {
+                middle,
+                ..ParsedName::new(first)
+            };
+            if !father.is_empty() {
+                parsed.family = Some(father.join(" "));
+                parsed.patronymic = true;
+            }
+            return parsed;
+        }
+
+        if !family.is_empty() {
+            let mut tokens = vec![family.join(" ")];
+            tokens.extend(given.iter().cloned());
+
+            if CJK_GIVEN.is_match(&given.join(" ")) {
+                return parse_family_first(tokens);
+            }
+
+            if family.len() == 1
+                && let Some(parsed) = parse_romanized_east_asian(&tokens)
+                && parsed.order == NameOrder::FamilyFirst
+            {
+                return parsed;
+            }
+        }
+
+        let (first, middle) = take_given(&given);
+        ParsedName {
+            middle,
+            family: (!family.is_empty()).then(|| family.join(" ")),
+            ..ParsedName::new(first)
+        }
+    }
+
     pub fn parse(&self, name: &str, order: NameOrder) -> ParsedName {
         let mut order = order;
         let mut name = clean(name);
@@ -113,7 +167,7 @@ impl NameParser {
             order = NameOrder::GivenFirst;
         }
 
-        let tokens = strip_trailing_connectors(strip_suffixes(strip_titles(tokenize(&name))));
+        let tokens = strip_trailing_connectors(strip_suffixes(strip_titles(tokenize(&name)), 2));
         if tokens.is_empty() {
             return ParsedName::new("");
         }
@@ -236,11 +290,22 @@ fn strip_titles(mut tokens: Vec<String>) -> Vec<String> {
 }
 
 /// "John Smith Jr" becomes "John Smith"; a name is never cut below two words.
-fn strip_suffixes(mut tokens: Vec<String>) -> Vec<String> {
-    while tokens.len() > 2 && SUFFIXES.contains(&key(&tokens[tokens.len() - 1], false).as_str()) {
+/// "John Smith Jr" becomes "John Smith"; a name is never cut below `keep` words.
+fn strip_suffixes(mut tokens: Vec<String>, keep: usize) -> Vec<String> {
+    while tokens.len() > keep && SUFFIXES.contains(&key(&tokens[tokens.len() - 1], false).as_str())
+    {
         tokens.pop();
     }
     tokens
+}
+
+/// One form field's words, without titles, degrees and a trailing "bin".
+fn part_tokens(part: &str) -> Vec<String> {
+    let part = PART_SEPARATOR
+        .replace_all(&clean(part), " ")
+        .trim()
+        .to_string();
+    strip_trailing_connectors(strip_suffixes(strip_titles(tokenize(&part)), 1))
 }
 
 /// "Ahmad Ismail bin" (an unfinished form field) becomes "Ahmad Ismail".

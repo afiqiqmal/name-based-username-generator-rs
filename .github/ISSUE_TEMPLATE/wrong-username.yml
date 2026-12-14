@@ -1,0 +1,43 @@
+name: Wrong username
+description: A name gave a username that a person from that culture would not expect.
+labels: [names]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! Each report becomes a test case. Please don't post a real person's full name without their permission: a made-up name with the same shape works just as well.
+  - type: input
+    id: name
+    attributes:
+      label: Name
+      description: Exactly as passed to the generator, or the given and family parts if you pass them separately.
+      placeholder: "Ahmad Hakim bin Ismail"
+    validations:
+      required: true
+  - type: input
+    id: got
+    attributes:
+      label: Username you got
+      placeholder: "ahmad.bin"
+    validations:
+      required: true
+  - type: input
+    id: expected
+    attributes:
+      label: Username you expected
+      placeholder: "ahmad.hakim"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: Which part is the given name and which is the family name, and anything about the culture or script that helps.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Options and version
+      description: Separator, patterns, name order and the crate version.
+      placeholder: "Separator::Dot, v0.2.0"

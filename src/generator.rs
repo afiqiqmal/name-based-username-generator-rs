@@ -33,6 +33,58 @@ impl Separator {
     }
 }
 
+/// A name to generate usernames for: a full name, or its parts from separate form fields.
+///
+/// ```
+/// use name_based_username_generator::{Name, UsernameGenerator};
+///
+/// let generator = UsernameGenerator::new();
+///
+/// assert_eq!(generator.generate("Ahmad Hakim bin Ismail").unwrap(), "ahmadhakim");
+/// assert_eq!(generator.generate(Name::parts("László", "Nagy")).unwrap(), "laszlonagy");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Name<'a> {
+    /// A full name in one string: its parts are detected.
+    Full(&'a str),
+    /// The given name and the family name from separate fields: which is the family name is not
+    /// guessed. Either may be empty.
+    Parts {
+        /// The given names: "Ahmad Hakim", "Wei Ming".
+        given: &'a str,
+        /// The family name, or the father's name written "bin Ismail".
+        family: &'a str,
+    },
+}
+
+impl<'a> Name<'a> {
+    /// The given name and the family name from separate fields.
+    pub fn parts(given: &'a str, family: &'a str) -> Self {
+        Self::Parts { given, family }
+    }
+}
+
+impl<'a> From<&'a str> for Name<'a> {
+    fn from(name: &'a str) -> Self {
+        Self::Full(name)
+    }
+}
+
+impl<'a> From<&'a String> for Name<'a> {
+    fn from(name: &'a String) -> Self {
+        Self::Full(name)
+    }
+}
+
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full(name) => f.write_str(name),
+            Self::Parts { given, family } => f.write_str(format!("{given} {family}").trim()),
+        }
+    }
+}
+
 /// Every candidate within the attempt limit was taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsernameUnavailable {
@@ -310,8 +362,11 @@ impl UsernameGenerator {
     }
 
     /// The name split into its parts.
-    pub fn parse(&self, name: &str) -> ParsedName {
-        let parsed = NameParser.parse(name, self.order);
+    pub fn parse<'a>(&self, name: impl Into<Name<'a>>) -> ParsedName {
+        let parsed = match name.into() {
+            Name::Full(name) => NameParser.parse(name, self.order),
+            Name::Parts { given, family } => NameParser.parse_parts(given, family),
+        };
         if self.skip_name_prefixes {
             without_prefixes(parsed)
         } else {
@@ -320,7 +375,8 @@ impl UsernameGenerator {
     }
 
     /// The first available username for the name.
-    pub fn generate(&self, name: &str) -> Result<String, UsernameUnavailable> {
+    pub fn generate<'a>(&self, name: impl Into<Name<'a>>) -> Result<String, UsernameUnavailable> {
+        let name = name.into();
         self.suggest(name, 1)
             .pop()
             .ok_or_else(|| UsernameUnavailable {
@@ -330,7 +386,7 @@ impl UsernameGenerator {
     }
 
     /// Up to `count` available usernames for the name, best first.
-    pub fn suggest(&self, name: &str, count: usize) -> Vec<String> {
+    pub fn suggest<'a>(&self, name: impl Into<Name<'a>>, count: usize) -> Vec<String> {
         let mut suggestions = Vec::new();
         if count == 0 {
             return suggestions;
@@ -341,7 +397,7 @@ impl UsernameGenerator {
         } else {
             1
         };
-        let mut list = self.candidates(name);
+        let mut list = self.candidates(name.into());
         let mut start = 0;
 
         loop {
@@ -377,7 +433,7 @@ impl UsernameGenerator {
 
     /// Every acceptable candidate once, up to the attempt limit: the patterns first, then the
     /// best one with numbers added.
-    fn candidates(&self, name: &str) -> Candidates {
+    fn candidates(&self, name: Name) -> Candidates {
         let parsed = self.parse(name);
         let values = self.values(&parsed);
         let mut list = Candidates {

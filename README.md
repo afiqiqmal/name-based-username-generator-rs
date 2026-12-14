@@ -18,9 +18,9 @@ generator.generate("김민준")?;                  // minjun.kim
 generator.generate("José María García")?;      // jose.garcia
 ```
 
-This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,018 names.
+This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,040 names.
 
-It is pure Rust: no ICU or other system library. Generating one username takes about 10 µs.
+It is pure Rust: no ICU or other system library, so it also runs where the PHP package's `intl` extension isn't available. Generating one username takes about 10 µs.
 
 ## Installation
 
@@ -115,6 +115,28 @@ Placeholders: `{first}` `{last}` `{middle}` (all middle names) `{f}` `{l}` `{m}`
 
 `patterns` also replaces the list for names with bin, binti, a/l, s/o…, where `{last}` is the father's name. Call `patronymic_patterns` after it to set that list separately.
 
+## Separate name fields
+
+When your form asks for the given name and the family name separately, pass both. Which part is the family name is then not guessed:
+
+```rust
+use name_based_username_generator::{Name, UsernameGenerator};
+
+let generator = UsernameGenerator::new();
+
+generator.generate(Name::parts("Ahmad Hakim", "Ismail"))?;      // ahmadismail
+generator.generate(Name::parts("Ahmad Hakim", "bin Ismail"))?;  // ahmadhakim
+generator.generate(Name::parts("Wei Ming", "Tan"))?;            // weimingtan
+generator.generate(Name::parts("László", "Nagy"))?;             // laszlonagy
+generator.generate(Name::parts("Lee", "Kim"))?;                 // leekim
+generator.generate(Name::parts("Dr. John", "Smith, PhD"))?;     // johnsmith
+
+// Either part may be empty.
+generator.generate(Name::parts(&form.first_name, form.last_name.as_deref().unwrap_or("")))?;
+```
+
+`suggest()` and `parse()` take the same `Name`; a `&str` or `&String` is a full name. Titles and degrees are still removed, a family name starting with `bin`, `binti` or `a/l` is a father's name, and a Chinese, Korean, Japanese or Vietnamese given name keeps all its syllables.
+
 ## From an email address
 
 ```rust
@@ -144,7 +166,7 @@ The PHP package uses ICU for scripts it has no rules of its own for. This crate 
 
 - **Japanese kanji** are read as Chinese (山田 is `shantian`). Write Japanese names in kana or Latin letters.
 - **Arabic, Urdu and Hebrew** leave out most vowels. About 150 common names have their usual spelling; others are spelled letter by letter.
-- **Spanish double surnames** (`García Márquez`): the last word is taken as the family name.
+- **Spanish double surnames** (`García Márquez`): the last word is taken as the family name. Pass [the parts separately](#separate-name-fields) to keep both. The same goes for a Hungarian name written family name first (`Nagy János`).
 
 ## Testing
 
@@ -152,7 +174,7 @@ The PHP package uses ICU for scripts it has no rules of its own for. This crate 
 cargo test
 ```
 
-`tests/fixtures/parity.json` is exported from the PHP package: 8,018 names from 77 cultures and scripts with the PHP package's parsing and usernames. After changing the PHP package, export it again:
+`tests/fixtures/parity.json` is exported from the PHP package: 8,040 names from 77 cultures and scripts with the PHP package's parsing and usernames. After changing the PHP package, export it again:
 
 ```bash
 php scripts/export-parity.php ../name-based-username-generator scripts/edge-names.json > tests/fixtures/parity.json

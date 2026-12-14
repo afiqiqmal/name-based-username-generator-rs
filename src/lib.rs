@@ -16,6 +16,6 @@ mod kana;
 mod parser;
 mod romanizer;
 
-pub use generator::{Separator, UsernameGenerator, UsernameUnavailable};
+pub use generator::{Name, Separator, UsernameGenerator, UsernameUnavailable};
 pub use parser::{NameOrder, NameParser, ParsedName};
 pub use romanizer::{romanize, romanize_family};
