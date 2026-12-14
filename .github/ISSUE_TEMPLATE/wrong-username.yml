@@ -40,4 +40,4 @@ body:
     attributes:
       label: Options and version
       description: Separator, patterns, name order and the crate version.
-      placeholder: "Separator::Dot, v0.2.0"
+      placeholder: "Separator::Dot, v1.0.0"
