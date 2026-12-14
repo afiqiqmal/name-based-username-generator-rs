@@ -13,6 +13,17 @@ struct Case {
     parsed: Parsed,
     dotted: Vec<String>,
     plain: Vec<String>,
+    display: String,
+    initials: [String; 2],
+    check: Check,
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct Check {
+    username: String,
+    available: bool,
+    problems: Vec<String>,
+    suggestions: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,13 +92,16 @@ fn matches_the_php_package() {
             continue;
         }
 
+        let display = plain.display_name(&case.name);
+        if display != case.display {
+            failures.push(format!(
+                "[{}] {} displayed {display:?}, PHP {:?}",
+                case.group, case.name, case.display
+            ));
+        }
+
         let suggested = (dotted.suggest(&case.name, 9), plain.suggest(&case.name, 5));
-        // Thai is spelt letter by letter differently by ICU (PHP) and any_ascii (Rust).
-        let thai = case
-            .name
-            .chars()
-            .any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c));
-        if !case.exact || thai {
+        if !case.exact {
             for username in &suggested.1 {
                 assert!(
                     username.len() >= 3
@@ -112,6 +126,28 @@ fn matches_the_php_package() {
             failures.push(format!(
                 "[{}] {} → {:?} / {:?}, PHP {:?} / {:?}",
                 case.group, case.name, suggested.0, suggested.1, case.dotted, case.plain
+            ));
+        }
+
+        let initials = [plain.initials(&case.name, 2), plain.initials(&case.name, 3)];
+        if initials != case.initials {
+            failures.push(format!(
+                "[{}] {} initials {initials:?}, PHP {:?}",
+                case.group, case.name, case.initials
+            ));
+        }
+
+        let check = plain.check(&case.name, Some((&case.name).into()), 3);
+        let check = Check {
+            username: check.username,
+            available: check.available,
+            problems: check.problems,
+            suggestions: check.suggestions,
+        };
+        if check != case.check {
+            failures.push(format!(
+                "[{}] {} checked {check:?}, PHP {:?}",
+                case.group, case.name, case.check
             ));
         }
     }

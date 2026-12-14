@@ -9,6 +9,7 @@ use crate::data::{
     COMPOUND_SURNAMES, GIVEN_NAME_PREFIXES, PARTICLES, PATRONYMIC_CONNECTORS, ROMANIZED_SURNAMES,
     SUFFIXES, THAI_TITLES, TITLES, TRIBE_PARTICLES, TURKIC_PATRONYMICS, VIETNAMESE_SURNAMES,
 };
+use crate::romanizer::{is_japanese_given_name, is_japanese_surname};
 
 /// The order the parts of a name are written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -435,6 +436,19 @@ fn parse_family_first(mut tokens: Vec<String>) -> ParsedName {
 fn split_unspaced_cjk(token: &str) -> ParsedName {
     let chars: Vec<char> = token.chars().collect();
     let length = chars.len();
+
+    // "山田太郎", "佐藤健": a known Japanese surname, followed by a known given name or at least two characters.
+    for surname_length in [3, 2] {
+        if length > surname_length {
+            let surname: String = chars[..surname_length].iter().collect();
+            let given: String = chars[surname_length..].iter().collect();
+            if is_japanese_surname(&surname)
+                && (is_japanese_given_name(&given) || length - surname_length >= 2)
+            {
+                return ParsedName::family_first(given, Vec::new(), Some(surname));
+            }
+        }
+    }
 
     if !(2..=4).contains(&length) || !UNSPACED_CJK.is_match(token) {
         return ParsedName::family_first(token, Vec::new(), None);

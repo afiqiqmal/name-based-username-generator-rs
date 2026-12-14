@@ -5,7 +5,10 @@ use std::sync::LazyLock;
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::data::{ARMENIAN, COMMON_NAMES, CYRILLIC, KOREAN_SURNAMES, LATIN_EXTRA, UKRAINIAN};
+use crate::data::{
+    ARMENIAN, COMMON_NAMES, CYRILLIC, JAPANESE_GIVEN, JAPANESE_SURNAMES, KOREAN_SURNAMES,
+    LATIN_EXTRA, UKRAINIAN,
+};
 
 static COMMON: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
     COMMON_NAMES
@@ -16,6 +19,20 @@ static COMMON: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
 
 static KOREAN: LazyLock<HashMap<&'static str, &'static str>> =
     LazyLock::new(|| KOREAN_SURNAMES.iter().copied().collect());
+
+/// Japanese readings of common surnames and given names in kanji: 佐藤 is "sato", not "zuoteng".
+static JAPANESE_SURNAME: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| JAPANESE_SURNAMES.iter().copied().collect());
+static JAPANESE_GIVEN_NAME: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| JAPANESE_GIVEN.iter().copied().collect());
+
+pub(crate) fn is_japanese_surname(word: &str) -> bool {
+    JAPANESE_SURNAME.contains_key(word)
+}
+
+pub(crate) fn is_japanese_given_name(word: &str) -> bool {
+    JAPANESE_GIVEN_NAME.contains_key(word)
+}
 
 static CYRILLIC_MAP: LazyLock<HashMap<char, &'static str>> = LazyLock::new(|| char_map(CYRILLIC));
 static UKRAINIAN_MAP: LazyLock<HashMap<char, &'static str>> = LazyLock::new(|| char_map(UKRAINIAN));
@@ -131,11 +148,20 @@ pub fn romanize(text: &str) -> String {
         .collect()
 }
 
-/// Like [`romanize`], with Korean surnames in their customary spelling (김 is "kim", not "gim").
+/// Like [`romanize`], with Korean surnames in their customary spelling (김 is "kim", not "gim")
+/// and common Japanese surnames in kanji read as Japanese (山田 is "yamada").
 pub fn romanize_family(family: &str) -> String {
-    match KOREAN.get(family) {
+    match KOREAN.get(family).or_else(|| JAPANESE_SURNAME.get(family)) {
         Some(latin) => latin.to_string(),
         None => romanize(family),
+    }
+}
+
+/// A given name, read as Japanese after a Japanese surname in kanji.
+pub(crate) fn romanize_given(given: &str, family: Option<&str>) -> String {
+    match JAPANESE_GIVEN_NAME.get(given) {
+        Some(latin) if family.is_some_and(is_japanese_surname) => latin.to_string(),
+        _ => romanize(given),
     }
 }
 
@@ -155,6 +181,9 @@ fn romanize_word(word: &str) -> String {
     }
     if script(0x0370..=0x03FF) || script(0x1F00..=0x1FFF) {
         return romanize_greek(word);
+    }
+    if script(0x0E00..=0x0E7F) {
+        return latin_only(&crate::thai::romanize(word));
     }
     if let Some(latin) = crate::indic::romanize(word) {
         return latin;

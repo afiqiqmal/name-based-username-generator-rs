@@ -403,3 +403,174 @@ fn unavailable_name_parts_are_named_in_the_message() {
         "No available username for \"John Smith\" after 3 attempts."
     );
 }
+
+#[test]
+fn display_names_and_initials() {
+    let generator = UsernameGenerator::new();
+    let cases: [(Name, &str, &str); 8] = [
+        (
+            "Muhammad Amirul Hakim bin Zulkifli".into(),
+            "Amirul Hakim",
+            "AH",
+        ),
+        ("DR. JOHN QUINCY SMITH".into(), "John Smith", "JS"),
+        ("ludwig van beethoven".into(), "Ludwig van Beethoven", "LV"),
+        ("siobhán o'brien".into(), "Siobhán O'Brien", "SO"),
+        ("山田 太郎".into(), "山田太郎", "YT"),
+        ("Иванов Иван Иванович".into(), "Иван Иванов", "II"),
+        ("นายสมชาย ใจดี".into(), "สมชาย ใจดี", "SC"),
+        (
+            Name::parts("AHMAD HAKIM", "bin ismail"),
+            "Ahmad Hakim",
+            "AH",
+        ),
+    ];
+    for (name, display, initials) in cases {
+        assert_eq!(generator.display_name(name), display, "{name}");
+        assert_eq!(generator.initials(name, 2), initials, "{name}");
+    }
+    assert_eq!(generator.initials("John Quincy Smith", 3), "JQS");
+    assert_eq!(generator.initials("John Quincy Smith", 1), "J");
+}
+
+#[test]
+#[should_panic(expected = "Initials length must be at least 1; got 0.")]
+fn initials_length_must_be_positive() {
+    UsernameGenerator::new().initials("John Smith", 0);
+}
+
+#[test]
+fn email_addresses() {
+    let generator = UsernameGenerator::new()
+        .separator(Separator::Dot)
+        .taken(|address| ["ahmad.hakim@example.com", "a.hakim@example.com"].contains(&address));
+
+    assert_eq!(
+        generator.email("Ahmad Hakim", " @Example.COM").unwrap(),
+        "ahmad.h@example.com"
+    );
+    assert_eq!(
+        generator.suggest_emails("Ahmad Hakim", "example.com", 2),
+        ["ahmad.h@example.com", "hakim.ahmad@example.com"]
+    );
+}
+
+#[test]
+fn email_addresses_checked_in_batches() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let generator = UsernameGenerator::new().separator(Separator::Dot).taken_in(
+        move |addresses: &[String]| {
+            *seen.lock().unwrap() = addresses.to_vec();
+            ["AHMAD.HAKIM@EXAMPLE.COM"]
+        },
+    );
+
+    assert_eq!(
+        generator.email("Ahmad Hakim", "example.com").unwrap(),
+        "a.hakim@example.com"
+    );
+    assert_eq!(asked.lock().unwrap()[0], "ahmad.hakim@example.com");
+}
+
+#[test]
+#[should_panic(expected = "Email domain must look like \"example.com\"; got \"not a domain\".")]
+fn invalid_email_domain_is_rejected() {
+    let _ = UsernameGenerator::new().email("John Smith", "not a domain");
+}
+
+#[test]
+fn checks_a_typed_username() {
+    let generator = UsernameGenerator::new()
+        .separator(Separator::Dot)
+        .taken(|u| ["ahmad.hakim", "ahmadhakim", "ahmadhakim1"].contains(&u));
+    let cases: [(&str, bool, &[&str], &[&str]); 8] = [
+        ("Free.Name", true, &[], &[]),
+        (
+            "Ahmad.Hakim",
+            false,
+            &["\"ahmad.hakim\" is already taken."],
+            &["ahmad.hakim1", "ahmad.hakim2", "ahmad.hakim3"],
+        ),
+        (
+            "ahmad hakim",
+            false,
+            &["Use only letters a-z, digits, \".\", \"_\" and \"-\"; remove spaces."],
+            &["ahmadhakim2", "ahmadhakim3", "ahmadhakim4"],
+        ),
+        (
+            "Ahmád@x",
+            false,
+            &["Use only letters a-z, digits, \".\", \"_\" and \"-\"; remove \"á\", \"@\"."],
+            &["ahmadx", "ahmadx1", "ahmadx2"],
+        ),
+        (
+            "ahmad.hakim.the.great.one",
+            false,
+            &["Use at most 20 characters; this has 25."],
+            &[
+                "ahmad.hakim.the.grea",
+                "ahmad.hakim.the.gre1",
+                "ahmad.hakim.the.gre2",
+            ],
+        ),
+        (
+            ".ahmad..",
+            false,
+            &[
+                "Start and end with a letter or digit.",
+                "Don't put \".\", \"_\" or \"-\" next to each other.",
+            ],
+            &["ahmad", "ahmad1", "ahmad2"],
+        ),
+        (
+            "admin",
+            false,
+            &["\"admin\" is reserved."],
+            &["admin1", "admin2", "admin3"],
+        ),
+        (
+            "",
+            false,
+            &["Use at least 3 characters; this has 0."],
+            &["a.hakim", "ahmad.h", "hakim.ahmad"],
+        ),
+    ];
+    for (input, available, problems, suggestions) in cases {
+        let check = generator.check(input, Some("Ahmad Hakim".into()), 3);
+        assert_eq!(check.available, available, "{input}");
+        assert_eq!(check.problems, problems, "{input}");
+        assert_eq!(check.suggestions, suggestions, "{input}");
+    }
+}
+
+#[test]
+fn check_suggests_from_the_name_after_numbers_one_to_nine() {
+    let generator = UsernameGenerator::new()
+        .separator(Separator::Dot)
+        .taken(|u| {
+            u.strip_prefix("ahmad.hakim")
+                .is_some_and(|rest| rest.len() <= 1)
+        });
+
+    assert_eq!(
+        generator
+            .check("ahmad.hakim", Some("Ahmad Hakim".into()), 2)
+            .suggestions,
+        ["a.hakim", "ahmad.h"]
+    );
+}
+
+#[test]
+fn check_without_a_name() {
+    let generator = UsernameGenerator::new().taken(|u| u == "johnsmith");
+
+    assert_eq!(
+        generator.check("johnsmith", None, 2).suggestions,
+        ["johnsmith1", "johnsmith2"]
+    );
+    assert_eq!(
+        generator.check("johnsmith", None, 0).suggestions,
+        Vec::<String>::new()
+    );
+}

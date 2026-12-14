@@ -18,7 +18,7 @@ generator.generate("김민준")?;                  // minjun.kim
 generator.generate("José María García")?;      // jose.garcia
 ```
 
-This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,040 names.
+This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,264 names.
 
 It is pure Rust: no ICU or other system library, so it also runs where the PHP package's `intl` extension isn't available. Generating one username takes about 10 µs.
 
@@ -46,6 +46,8 @@ Requires Rust 1.88 or later.
 | `欧阳娜娜` | `nanaouyang` | Chinese surname split, including compound surnames |
 | `김민준` | `minjunkim` | Korean surname split, customary spelling (Kim, Lee, Park) |
 | `やまだ たろう` | `taroyamada` | Japanese, family name first, long vowels shortened |
+| `山田太郎` | `taroyamada` | Common Japanese surnames and given names in kanji |
+| `สมชาย ใจดี` | `somchaichaidi` | Thai in the official RTGS spelling |
 | `Nguyễn Văn An` | `annguyen` | Vietnamese detected as family name first |
 | `阿诺德·施瓦辛格` | `anuodeshiwaxinge` | Foreign names written with `·` stay given name first |
 | `Анна Иванова` | `annaivanova` | Cyrillic (Russian, Ukrainian, Serbian…), Greek, Armenian, Georgian |
@@ -137,6 +139,57 @@ generator.generate(Name::parts(&form.first_name, form.last_name.as_deref().unwra
 
 `suggest()` and `parse()` take the same `Name`; a `&str` or `&String` is a full name. Titles and degrees are still removed, a family name starting with `bin`, `binti` or `a/l` is a father's name, and a Chinese, Korean, Japanese or Vietnamese given name keeps all its syllables.
 
+## Checking a username someone typed
+
+When people may choose their own username, `check()` applies the same rules as generated ones and suggests free ones when theirs can't be used:
+
+```rust
+let check = generator.check("Ahmad.Hakim", Some("Ahmad Hakim".into()), 5);
+
+check.username;     // "ahmad.hakim": trimmed and lowercase, as it would be saved
+check.available;    // false
+check.problems;     // ["\"ahmad.hakim\" is already taken."]
+check.suggestions;  // ["ahmad.hakim1", "ahmad.hakim2", "ahmad.hakim3", "ahmad.hakim4", "ahmad.hakim5"]
+```
+
+| Typed | Problem |
+|---|---|
+| `ahmad hakim` | Use only letters a-z, digits, ".", "_" and "-"; remove spaces. |
+| `ab` | Use at least 3 characters; this has 2. |
+| `ahmad.hakim.the.great.one` | Use at most 20 characters; this has 25. |
+| `.ahmad..` | Start and end with a letter or digit. Don't put ".", "_" or "-" next to each other. |
+| `admin` | "admin" is reserved. |
+
+Every problem is listed, so a form can show them all at once. Suggestions start with the typed username cleaned up (`ahmad hakim` → `ahmadhakim`) and with numbers added, then come from the name when you pass one. The length, reserved words and `taken` callbacks are the generator's. Letters, digits, `.`, `_` and `-` are allowed whatever the separator.
+
+## Email addresses
+
+```rust
+let generator = UsernameGenerator::new().separator(Separator::Dot);
+
+generator.email("Ahmad Hakim bin Ismail", "example.com")?;  // "ahmad.hakim@example.com"
+generator.suggest_emails("Tan Wei Ming", "example.com", 3);
+// ["weiming.tan@example.com", "w.tan@example.com", "weiming.t@example.com"]
+```
+
+The `taken` and `taken_in` callbacks receive whole addresses, so they can query the email column directly. A domain that doesn't look like `example.com` panics.
+
+## Display names and initials
+
+The name a person goes by, for a profile or a greeting, and initials for an avatar:
+
+| Name | `display_name()` | `initials(name, 2)` |
+|---|---|---|
+| Muhammad Amirul Hakim bin Zulkifli | Amirul Hakim | AH |
+| DR. JOHN QUINCY SMITH | John Smith | JS |
+| ludwig van beethoven | Ludwig van Beethoven | LV |
+| Tan Wei Ming | Tan Wei Ming | TW |
+| 山田 太郎 | 山田太郎 | YT |
+| 김민준 | 김민준 | KM |
+| Иванов Иван Иванович | Иван Иванов | II |
+
+Titles, middle names, the father's name and prefixes such as Muhammad and Mohd are left out (a name that is only a prefix and one more word, like Muhammad Ali, is kept whole). The name stays in its own script, family name first where it is written that way. Words in all capitals or all lowercase are capitalized; mixed case such as `McDonald` is kept. `initials(name, 3)` gives up to three letters (`JQS`).
+
 ## From an email address
 
 ```rust
@@ -159,12 +212,12 @@ romanize("Дмитрий"); // "dmitry"
 The PHP package uses ICU for scripts it has no rules of its own for. This crate uses its own rules and [any_ascii](https://crates.io/crates/any_ascii):
 
 - **Khmer, Lao, Sinhala, Tibetan and other scripts** give a username instead of the fallback `user1`.
-- **Thai** is spelled letter by letter in a slightly different way.
 - **Indic scripts other than Hindi** can be spelled slightly differently, for example Punjabi ਸਿੱਧੂ is `siddhu` here and `sidhu` in PHP.
 
 ## Limitations
 
-- **Japanese kanji** are read as Chinese (山田 is `shantian`). Write Japanese names in kana or Latin letters.
+- **Japanese kanji**: about 200 common surnames and 180 given names have their Japanese reading (`山田太郎` → `taroyamada`). Other kanji are read with Chinese pronunciations (`西園寺` → `xiyuansi`), and a given name is read as Japanese only after one of those surnames. Kana are always correct.
+- **Thai** follows the official RTGS spelling (`ใจดี` → `chaidi`), which can differ from the spelling a family uses in English (`Jaidee`). Thai doesn't write every vowel, so they are inferred; a few names come out differently from a dictionary (`ธนพล` → `thonphon`, not `thanaphon`).
 - **Arabic, Urdu and Hebrew** leave out most vowels. About 150 common names have their usual spelling; others are spelled letter by letter.
 - **Spanish double surnames** (`García Márquez`): the last word is taken as the family name. Pass [the parts separately](#separate-name-fields) to keep both. The same goes for a Hungarian name written family name first (`Nagy János`).
 
@@ -174,7 +227,7 @@ The PHP package uses ICU for scripts it has no rules of its own for. This crate 
 cargo test
 ```
 
-`tests/fixtures/parity.json` is exported from the PHP package: 8,040 names from 77 cultures and scripts with the PHP package's parsing and usernames. After changing the PHP package, export it again:
+`tests/fixtures/parity.json` is exported from the PHP package: 8,264 names from 79 cultures and scripts with the PHP package's parsing, usernames, display names, initials and checks. After changing the PHP package, export it again:
 
 ```bash
 php scripts/export-parity.php ../name-based-username-generator scripts/edge-names.json > tests/fixtures/parity.json

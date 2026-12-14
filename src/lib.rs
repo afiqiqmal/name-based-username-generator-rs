@@ -15,7 +15,8 @@ mod indic;
 mod kana;
 mod parser;
 mod romanizer;
+mod thai;
 
-pub use generator::{Name, Separator, UsernameGenerator, UsernameUnavailable};
+pub use generator::{Name, Separator, UsernameCheck, UsernameGenerator, UsernameUnavailable};
 pub use parser::{NameOrder, NameParser, ParsedName};
 pub use romanizer::{romanize, romanize_family};

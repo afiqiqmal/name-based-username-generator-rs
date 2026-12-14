@@ -2,11 +2,16 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
-use crate::data::{DEFAULT_PATRONYMIC_PATTERNS, DEFAULT_PATTERNS, DEFAULT_RESERVED, NAME_PREFIXES};
+use regex::Regex;
+
+use crate::data::{
+    DEFAULT_PATRONYMIC_PATTERNS, DEFAULT_PATTERNS, DEFAULT_RESERVED, LOWERCASE_PARTICLES,
+    NAME_PREFIXES,
+};
 use crate::parser::{NameOrder, NameParser, ParsedName};
-use crate::romanizer::{romanize, romanize_family};
+use crate::romanizer::{romanize, romanize_family, romanize_given};
 
 /// What goes where a pattern has `{sep}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -105,6 +110,27 @@ impl fmt::Display for UsernameUnavailable {
 }
 
 impl std::error::Error for UsernameUnavailable {}
+
+/// The result of [`UsernameGenerator::check`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsernameCheck {
+    /// The username trimmed and lowercase, as it would be saved.
+    pub username: String,
+    /// Whether it follows every rule and is not taken.
+    pub available: bool,
+    /// What is wrong with it, each as a sentence to show the person.
+    pub problems: Vec<String>,
+    /// Available usernames like it, then from the name, when it can't be used.
+    pub suggestions: Vec<String>,
+}
+
+static HAN_OR_HANGUL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{Han}\p{Hangul}]+$").unwrap());
+static CYRILLIC_LETTER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cyrillic}").unwrap());
+static EMAIL_DOMAIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+        .unwrap()
+});
 
 type Taken = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 type TakenIn = Arc<dyn Fn(&[String]) -> HashSet<String> + Send + Sync>;
@@ -387,6 +413,173 @@ impl UsernameGenerator {
 
     /// Up to `count` available usernames for the name, best first.
     pub fn suggest<'a>(&self, name: impl Into<Name<'a>>, count: usize) -> Vec<String> {
+        self.available(self.candidates(name.into()), count)
+    }
+
+    /// The name as the person goes by it, for a profile or a greeting: "Muhammad Amirul Hakim bin
+    /// Zulkifli" is "Amirul Hakim", "DR. JOHN QUINCY SMITH" "John Smith", "山田 太郎" "山田太郎".
+    ///
+    /// ```
+    /// use name_based_username_generator::UsernameGenerator;
+    ///
+    /// let generator = UsernameGenerator::new();
+    ///
+    /// assert_eq!(generator.display_name("ludwig van beethoven"), "Ludwig van Beethoven");
+    /// assert_eq!(generator.display_name("Иванов Иван Иванович"), "Иван Иванов");
+    /// ```
+    pub fn display_name<'a>(&self, name: impl Into<Name<'a>>) -> String {
+        let parsed = without_prefixes(self.parse(name));
+        let parts = display_parts(&parsed, false);
+        let joined: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+        let compact = parts.len() == 2 && HAN_OR_HANGUL.is_match(&joined);
+
+        let mut words: Vec<String> = Vec::new();
+        for (text, _) in &parts {
+            for word in text.split(' ') {
+                let first = words.is_empty();
+                words.push(capitalize(word, first));
+            }
+        }
+
+        words.join(if compact { "" } else { " " })
+    }
+
+    /// Initials in Latin capitals, for an avatar: "Amirul Hakim bin Zulkifli" is "AH", "John
+    /// Quincy Smith" "JS" ("JQS" with a length of 3), "Tan Wei Ming" "TW", "김민준" "KM".
+    ///
+    /// # Panics
+    ///
+    /// When `length` is 0.
+    pub fn initials<'a>(&self, name: impl Into<Name<'a>>, length: usize) -> String {
+        assert!(
+            length >= 1,
+            "Initials length must be at least 1; got {length}."
+        );
+
+        let parsed = without_prefixes(self.parse(name));
+        let own_names = parsed.patronymic || parsed.family.is_none();
+        let parts = if parsed.given.is_empty() {
+            Vec::new()
+        } else if own_names {
+            std::iter::once((parsed.given.clone(), Role::Given))
+                .chain(parsed.middle.iter().map(|m| (m.clone(), Role::Middle)))
+                .collect()
+        } else {
+            display_parts(&parsed, true)
+        };
+
+        let mut letters: Vec<char> = parts
+            .iter()
+            .filter_map(|(text, role)| {
+                let latin = match role {
+                    Role::Family => romanize_family(text),
+                    Role::Given => romanize_given(text, parsed.family.as_deref()),
+                    Role::Middle => romanize(text),
+                };
+                latin.chars().next().map(|c| c.to_ascii_uppercase())
+            })
+            .collect();
+
+        if letters.len() > length {
+            // Own given names in order; otherwise the first and the last part, as in "JS".
+            if own_names || length == 1 {
+                letters.truncate(length);
+            } else {
+                let last = letters[letters.len() - 1];
+                letters.truncate(length - 1);
+                letters.push(last);
+            }
+        }
+
+        letters.into_iter().collect()
+    }
+
+    /// An available email address for the name at the domain, such as "ahmad.hakim@example.com".
+    /// The [`taken`](Self::taken) and [`taken_in`](Self::taken_in) callbacks are given whole addresses.
+    ///
+    /// # Panics
+    ///
+    /// When the domain does not look like "example.com".
+    pub fn email<'a>(
+        &self,
+        name: impl Into<Name<'a>>,
+        domain: &str,
+    ) -> Result<String, UsernameUnavailable> {
+        let domain = email_domain(domain);
+        let local = self.for_email(&domain).generate(name)?;
+        Ok(format!("{local}@{domain}"))
+    }
+
+    /// Up to `count` available email addresses for the name at the domain, best first.
+    ///
+    /// # Panics
+    ///
+    /// When the domain does not look like "example.com".
+    pub fn suggest_emails<'a>(
+        &self,
+        name: impl Into<Name<'a>>,
+        domain: &str,
+        count: usize,
+    ) -> Vec<String> {
+        let domain = email_domain(domain);
+        self.for_email(&domain)
+            .suggest(name, count)
+            .into_iter()
+            .map(|local| format!("{local}@{domain}"))
+            .collect()
+    }
+
+    /// Checks a username someone typed against the rules generated usernames follow: the
+    /// length, reserved words, letters a-z, digits and ".", "_", "-" (not at either end, not two
+    /// together), and the taken callbacks. When it can't be used, suggests up to `suggestions`
+    /// available ones like it, then ones from the name.
+    ///
+    /// ```
+    /// use name_based_username_generator::{Separator, UsernameGenerator};
+    ///
+    /// let generator = UsernameGenerator::new()
+    ///     .separator(Separator::Dot)
+    ///     .taken(|username| username == "ahmad.hakim");
+    /// let check = generator.check("Ahmad.Hakim", Some("Ahmad Hakim".into()), 3);
+    ///
+    /// assert!(!check.available);
+    /// assert_eq!(check.problems, ["\"ahmad.hakim\" is already taken."]);
+    /// assert_eq!(check.suggestions, ["ahmad.hakim1", "ahmad.hakim2", "ahmad.hakim3"]);
+    /// ```
+    pub fn check(
+        &self,
+        username: &str,
+        name: Option<Name<'_>>,
+        suggestions: usize,
+    ) -> UsernameCheck {
+        let username = username.trim().to_lowercase();
+        let mut problems = self.problems(&username);
+        let available = problems.is_empty()
+            && !self
+                .available(self.listed([username.clone()]), 1)
+                .is_empty();
+
+        if problems.is_empty() && !available {
+            problems.push(format!("\"{username}\" is already taken."));
+        }
+
+        let suggestions = if available {
+            Vec::new()
+        } else {
+            self.available(self.similar(&username, name), suggestions)
+        };
+
+        UsernameCheck {
+            username,
+            available,
+            problems,
+            suggestions,
+        }
+    }
+
+    /// Up to `count` available candidates from the list, making random ones only when the
+    /// earlier ones are all taken.
+    fn available(&self, mut list: Candidates, count: usize) -> Vec<String> {
         let mut suggestions = Vec::new();
         if count == 0 {
             return suggestions;
@@ -397,7 +590,6 @@ impl UsernameGenerator {
         } else {
             1
         };
-        let mut list = self.candidates(name.into());
         let mut start = 0;
 
         loop {
@@ -436,15 +628,7 @@ impl UsernameGenerator {
     fn candidates(&self, name: Name) -> Candidates {
         let parsed = self.parse(name);
         let values = self.values(&parsed);
-        let mut list = Candidates {
-            items: Vec::new(),
-            seen: HashSet::new(),
-            limit: self.max_attempts,
-            base: String::new(),
-            random: Random::new(self.seed),
-            attempt: 0,
-            shortfall: 0,
-        };
+        let mut list = self.empty_candidates();
         let mut base: Option<String> = None;
 
         let patterns = if parsed.patronymic {
@@ -471,7 +655,34 @@ impl UsernameGenerator {
         }
 
         let base = base.unwrap_or_else(|| self.fallback.clone());
+        self.add_numbered(&mut list, base);
+        list
+    }
 
+    fn empty_candidates(&self) -> Candidates {
+        Candidates {
+            items: Vec::new(),
+            seen: HashSet::new(),
+            limit: self.max_attempts,
+            base: String::new(),
+            random: Random::new(self.seed),
+            attempt: 0,
+            shortfall: 0,
+        }
+    }
+
+    /// The given candidates only, with no random ones.
+    fn listed(&self, candidates: impl IntoIterator<Item = String>) -> Candidates {
+        let mut list = self.empty_candidates();
+        list.attempt = self.max_attempts;
+        for candidate in candidates {
+            list.push(candidate);
+        }
+        list
+    }
+
+    /// The base with 1 to 9 added, and random numbers after them.
+    fn add_numbered(&self, list: &mut Candidates, base: String) {
         for n in 1..=9 {
             let candidate = self.numbered(&base, &n.to_string());
             if self.acceptable(&candidate) {
@@ -481,7 +692,129 @@ impl UsernameGenerator {
 
         list.shortfall = self.min_length.saturating_sub(base.len());
         list.base = base;
+    }
+
+    /// Usernames like the one typed: itself cleaned up, then with 1 to 9; then from the name;
+    /// then the typed one with random numbers when there is no name.
+    fn similar(&self, username: &str, name: Option<Name>) -> Candidates {
+        let mut list = self.empty_candidates();
+        list.seen.insert(username.to_string());
+
+        let mut ascii = String::new();
+        let mut other = String::new();
+        for c in username.chars().chain(std::iter::once(' ')) {
+            if c.is_ascii() {
+                ascii.push_str(&romanize(&std::mem::take(&mut other)));
+                ascii.push(c);
+            } else {
+                other.push(c);
+            }
+        }
+        let base = cut(&clean(&ascii), self.max_length);
+
+        if !base.is_empty() && self.acceptable(&base) {
+            list.push(base.clone());
+        }
+        if base.is_empty() {
+            list.attempt = self.max_attempts;
+        } else {
+            self.add_numbered(&mut list, base);
+        }
+
+        if let Some(name) = name {
+            let from_name = self.candidates(name);
+            for candidate in from_name.items {
+                list.push(candidate);
+            }
+            list.base = from_name.base;
+            list.shortfall = from_name.shortfall;
+            list.attempt = 0;
+        }
+
         list
+    }
+
+    fn problems(&self, username: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+
+        let mut characters: Vec<String> = Vec::new();
+        for c in username.chars() {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-') {
+                continue;
+            }
+            let shown = if c == ' ' {
+                "spaces".to_string()
+            } else {
+                format!("\"{c}\"")
+            };
+            if !characters.contains(&shown) {
+                characters.push(shown);
+            }
+        }
+        if !characters.is_empty() {
+            problems.push(format!(
+                "Use only letters a-z, digits, \".\", \"_\" and \"-\"; remove {}.",
+                characters.join(", ")
+            ));
+        }
+
+        let length = username.chars().count();
+        if length < self.min_length {
+            problems.push(format!(
+                "Use at least {} characters; this has {length}.",
+                self.min_length
+            ));
+        } else if length > self.max_length {
+            problems.push(format!(
+                "Use at most {} characters; this has {length}.",
+                self.max_length
+            ));
+        }
+
+        let separator = |c: char| matches!(c, '.' | '_' | '-');
+        if username.starts_with(separator) || username.ends_with(separator) {
+            problems.push("Start and end with a letter or digit.".to_string());
+        }
+        let chars: Vec<char> = username.chars().collect();
+        if chars.windows(2).any(|w| separator(w[0]) && separator(w[1])) {
+            problems.push("Don't put \".\", \"_\" or \"-\" next to each other.".to_string());
+        }
+
+        if self.reserved.iter().any(|r| r == username) {
+            problems.push(format!("\"{username}\" is reserved."));
+        }
+
+        problems
+    }
+
+    /// The generator with the taken callbacks given whole addresses at the domain.
+    fn for_email(&self, domain: &str) -> Self {
+        let mut clone = self.clone();
+        let suffix = format!("@{domain}");
+
+        if let Some(taken) = self.taken.clone() {
+            let suffix = suffix.clone();
+            clone.taken = Some(Arc::new(move |local: &str| {
+                taken(&format!("{local}{suffix}"))
+            }));
+        }
+        if let Some(taken_in) = self.taken_in.clone() {
+            clone.taken_in = Some(Arc::new(move |locals: &[String]| {
+                let addresses: Vec<String> = locals
+                    .iter()
+                    .map(|local| format!("{local}{suffix}"))
+                    .collect();
+                taken_in(&addresses)
+                    .into_iter()
+                    .map(|address| match address.strip_suffix(suffix.as_str()) {
+                        Some(local) => local.to_string(),
+                        None => address,
+                    })
+                    .collect()
+            }));
+        }
+
+        clone
     }
 
     /// Adds the next random-number candidate. False when the attempts are used up.
@@ -502,7 +835,7 @@ impl UsernameGenerator {
     }
 
     fn values(&self, parsed: &ParsedName) -> Values {
-        let first = romanize(&parsed.given);
+        let first = romanize_given(&parsed.given, parsed.family.as_deref());
         let last = parsed
             .family
             .as_deref()
@@ -672,6 +1005,100 @@ fn without_prefixes(parsed: ParsedName) -> ParsedName {
         patronymic,
         order,
     }
+}
+
+#[derive(Clone, Copy)]
+enum Role {
+    Given,
+    Middle,
+    Family,
+}
+
+/// The parts of the name a person goes by, in the order they are written.
+fn display_parts(parsed: &ParsedName, with_middle: bool) -> Vec<(String, Role)> {
+    if parsed.given.is_empty() {
+        return Vec::new();
+    }
+
+    let given = (parsed.given.clone(), Role::Given);
+    let middle = parsed.middle.iter().map(|m| (m.clone(), Role::Middle));
+
+    if parsed.patronymic {
+        return std::iter::once(given).chain(middle).collect();
+    }
+    let Some(family) = &parsed.family else {
+        return vec![given];
+    };
+    let family = (family.clone(), Role::Family);
+
+    // Family name first, as in "Tan Wei Ming" and "Nguyễn Văn An"; Russian is shown given name first.
+    if parsed.order == NameOrder::FamilyFirst && !CYRILLIC_LETTER.is_match(&family.0) {
+        return std::iter::once(family)
+            .chain(middle)
+            .chain(std::iter::once(given))
+            .collect();
+    }
+    if with_middle {
+        std::iter::once(given)
+            .chain(middle)
+            .chain(std::iter::once(family))
+            .collect()
+    } else {
+        vec![given, family]
+    }
+}
+
+/// "AHMAD" and "ahmad" become "Ahmad", "o'brien" "O'Brien"; "van" stays lowercase after the first word.
+fn capitalize(word: &str, first: bool) -> String {
+    let lower = word.to_lowercase();
+    let cased = word.chars().any(|c| c.is_uppercase() || c.is_lowercase());
+    if !cased || (word != word.to_uppercase() && word != lower) {
+        return word.to_string();
+    }
+    if !first && LOWERCASE_PARTICLES.contains(&lower.as_str()) {
+        return lower;
+    }
+
+    let chars: Vec<char> = lower.chars().collect();
+    let mut out = String::with_capacity(lower.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let previous = i.checked_sub(1).map(|j| chars[j]);
+        // A word starts after anything but a letter, digit or apostrophe: "jean-paul" is "Jean-Paul".
+        let starts_word = previous.is_none_or(|p| !p.is_alphanumeric() && !matches!(p, '\'' | '’'));
+        // O'Brien, D'Angelo.
+        let after_o_apostrophe = i >= 2
+            && matches!(chars[i - 1], '\'' | '’')
+            && matches!(chars[i - 2], 'o' | 'd')
+            && (i == 2 || !chars[i - 3].is_alphanumeric());
+        if starts_word || (after_o_apostrophe && c.is_lowercase()) {
+            title_case(c, &mut out);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The title-case form, which differs from the capital for Georgian (written without capitals)
+/// and the letter pairs ǆ, ǉ, ǌ and ǳ.
+fn title_case(c: char, out: &mut String) {
+    match c {
+        '\u{10D0}'..='\u{10FF}' => out.push(c),
+        'ǆ' | 'Ǆ' => out.push('ǅ'),
+        'ǉ' | 'Ǉ' => out.push('ǈ'),
+        'ǌ' | 'Ǌ' => out.push('ǋ'),
+        'ǳ' | 'Ǳ' => out.push('ǲ'),
+        _ => out.extend(c.to_uppercase()),
+    }
+}
+
+fn email_domain(domain: &str) -> String {
+    let clean = domain.trim().trim_start_matches('@').to_ascii_lowercase();
+    assert!(
+        (1..=253).contains(&clean.len()) && EMAIL_DOMAIN.is_match(&clean),
+        "Email domain must look like \"example.com\"; got \"{domain}\"."
+    );
+    clean
 }
 
 fn is_name_prefix(word: &str) -> bool {
