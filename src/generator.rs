@@ -2,16 +2,16 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 
 use crate::data::{
-    DEFAULT_PATRONYMIC_PATTERNS, DEFAULT_PATTERNS, DEFAULT_RESERVED, LOWERCASE_PARTICLES,
-    NAME_PREFIXES,
+    DEFAULT_BLOCKED_WORDS, DEFAULT_PATRONYMIC_PATTERNS, DEFAULT_PATTERNS, DEFAULT_RESERVED,
+    LOWERCASE_PARTICLES, NAME_PREFIXES,
 };
 use crate::parser::{NameOrder, NameParser, ParsedName};
-use crate::romanizer::{romanize, romanize_family, romanize_given};
+use crate::romanizer::{ChineseDialect, romanize, romanize_family_in, romanize_given};
 
 /// What goes where a pattern has `{sep}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -163,6 +163,8 @@ pub struct UsernameGenerator {
     fallback: String,
     skip_name_prefixes: bool,
     order: NameOrder,
+    chinese_dialect: ChineseDialect,
+    blocked_words: Vec<String>,
     seed: Option<u64>,
     taken: Option<Taken>,
     taken_in: Option<TakenIn>,
@@ -186,6 +188,7 @@ impl fmt::Debug for UsernameGenerator {
             .field("fallback", &self.fallback)
             .field("skip_name_prefixes", &self.skip_name_prefixes)
             .field("order", &self.order)
+            .field("chinese_dialect", &self.chinese_dialect)
             .field("taken", &self.taken.is_some())
             .field("taken_in", &self.taken_in.is_some())
             .finish_non_exhaustive()
@@ -203,6 +206,11 @@ impl UsernameGenerator {
     /// Malay and Muslim name prefixes and hereditary titles left out by
     /// [`skip_name_prefixes`](Self::skip_name_prefixes).
     pub const NAME_PREFIXES: &'static [&'static str] = NAME_PREFIXES;
+    /// Words a username must not start or end with, in English, Malay, Indonesian, Hokkien,
+    /// Cantonese and Tamil. Each part between separators and digits is checked ("fuckyou",
+    /// "john.dick", "a.nal" are caught; "susan.allen" and "katarzyna.zielinski" are not), except
+    /// words that are in the person's own name: Dick Smith and Hancock keep their names.
+    pub const DEFAULT_BLOCKED_WORDS: &'static [&'static str] = DEFAULT_BLOCKED_WORDS;
 
     pub fn new() -> Self {
         let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
@@ -217,6 +225,8 @@ impl UsernameGenerator {
             fallback: "user".to_string(),
             skip_name_prefixes: false,
             order: NameOrder::Auto,
+            chinese_dialect: ChineseDialect::Mandarin,
+            blocked_words: owned(DEFAULT_BLOCKED_WORDS),
             seed: None,
             taken: None,
             taken_in: None,
@@ -356,6 +366,32 @@ impl UsernameGenerator {
         self
     }
 
+    /// How Chinese surnames in Chinese characters are spelled: 陈 is "chen" in Mandarin (the
+    /// default), "tan" in Hokkien and "chan" in Cantonese. Given names stay in pinyin.
+    pub fn chinese_dialect(mut self, dialect: ChineseDialect) -> Self {
+        self.chinese_dialect = dialect;
+        self
+    }
+
+    /// Words usernames must not contain. Replaces
+    /// [`DEFAULT_BLOCKED_WORDS`](Self::DEFAULT_BLOCKED_WORDS); an empty list turns the check
+    /// off. Only letters a-z count.
+    pub fn blocked_words<S: AsRef<str>>(mut self, words: impl IntoIterator<Item = S>) -> Self {
+        self.blocked_words = Vec::new();
+        for word in words {
+            let word: String = word
+                .as_ref()
+                .to_ascii_lowercase()
+                .chars()
+                .filter(char::is_ascii_lowercase)
+                .collect();
+            if !word.is_empty() && !self.blocked_words.contains(&word) {
+                self.blocked_words.push(word);
+            }
+        }
+        self
+    }
+
     /// Makes the random numbers repeatable, for tests.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
@@ -416,6 +452,69 @@ impl UsernameGenerator {
         self.available(self.candidates(name.into()), count)
     }
 
+    /// Usernames for many names at once, such as the rows of an import, each different from the
+    /// others and from those taken, in the order given.
+    ///
+    /// ```
+    /// use name_based_username_generator::{Separator, UsernameGenerator};
+    ///
+    /// let generator = UsernameGenerator::new().separator(Separator::Dot);
+    /// let usernames = generator.generate_many(["Ahmad Hakim", "Ahmad Hakim", "Siti Aminah"]).unwrap();
+    ///
+    /// assert_eq!(usernames, ["ahmad.hakim", "a.hakim", "siti.aminah"]);
+    /// ```
+    pub fn generate_many<'a, N: Into<Name<'a>>>(
+        &self,
+        names: impl IntoIterator<Item = N>,
+    ) -> Result<Vec<String>, UsernameUnavailable> {
+        let used: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let mut generator = self.clone();
+
+        if let Some(taken_in) = self.taken_in.clone() {
+            let used = used.clone();
+            generator.taken_in = Some(Arc::new(move |candidates: &[String]| {
+                let used = used.lock().unwrap_or_else(|e| e.into_inner());
+                let (mut in_batch, rest): (HashSet<String>, Vec<String>) = (
+                    candidates
+                        .iter()
+                        .filter(|c| used.contains(*c))
+                        .cloned()
+                        .collect(),
+                    candidates
+                        .iter()
+                        .filter(|c| !used.contains(*c))
+                        .cloned()
+                        .collect(),
+                );
+                drop(used);
+                if !rest.is_empty() {
+                    in_batch.extend(taken_in(&rest));
+                }
+                in_batch
+            }));
+        } else {
+            let taken = self.taken.clone();
+            let used = used.clone();
+            generator.taken = Some(Arc::new(move |candidate: &str| {
+                used.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(candidate)
+                    || taken.as_ref().is_some_and(|taken| taken(candidate))
+            }));
+        }
+
+        names
+            .into_iter()
+            .map(|name| {
+                let username = generator.generate(name)?;
+                used.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(username.clone());
+                Ok(username)
+            })
+            .collect()
+    }
+
     /// The name as the person goes by it, for a profile or a greeting: "Muhammad Amirul Hakim bin
     /// Zulkifli" is "Amirul Hakim", "DR. JOHN QUINCY SMITH" "John Smith", "山田 太郎" "山田太郎".
     ///
@@ -472,7 +571,7 @@ impl UsernameGenerator {
             .iter()
             .filter_map(|(text, role)| {
                 let latin = match role {
-                    Role::Family => romanize_family(text),
+                    Role::Family => romanize_family_in(text, self.chinese_dialect),
                     Role::Given => romanize_given(text, parsed.family.as_deref()),
                     Role::Middle => romanize(text),
                 };
@@ -553,7 +652,10 @@ impl UsernameGenerator {
         suggestions: usize,
     ) -> UsernameCheck {
         let username = username.trim().to_lowercase();
-        let mut problems = self.problems(&username);
+        let allowed = name
+            .map(|name| self.allowed_words(&self.values(&self.parse(name))))
+            .unwrap_or_default();
+        let mut problems = self.problems(&username, &allowed);
         let available = problems.is_empty()
             && !self
                 .available(self.listed([username.clone()]), 1)
@@ -566,7 +668,7 @@ impl UsernameGenerator {
         let suggestions = if available {
             Vec::new()
         } else {
-            self.available(self.similar(&username, name), suggestions)
+            self.available(self.similar(&username, name, &allowed), suggestions)
         };
 
         UsernameCheck {
@@ -628,6 +730,7 @@ impl UsernameGenerator {
     fn candidates(&self, name: Name) -> Candidates {
         let parsed = self.parse(name);
         let values = self.values(&parsed);
+        let allowed = self.allowed_words(&values);
         let mut list = self.empty_candidates();
         let mut base: Option<String> = None;
 
@@ -637,7 +740,10 @@ impl UsernameGenerator {
             &self.patterns
         };
         for pattern in patterns {
-            let Some(candidate) = self.render(pattern, &values) else {
+            let Some(candidate) = self
+                .render(pattern, &values)
+                .filter(|c| !self.offensive(c, &allowed, false))
+            else {
                 continue;
             };
             base.get_or_insert_with(|| candidate.clone());
@@ -696,7 +802,7 @@ impl UsernameGenerator {
 
     /// Usernames like the one typed: itself cleaned up, then with 1 to 9; then from the name;
     /// then the typed one with random numbers when there is no name.
-    fn similar(&self, username: &str, name: Option<Name>) -> Candidates {
+    fn similar(&self, username: &str, name: Option<Name>, allowed: &[&str]) -> Candidates {
         let mut list = self.empty_candidates();
         list.seen.insert(username.to_string());
 
@@ -710,7 +816,10 @@ impl UsernameGenerator {
                 other.push(c);
             }
         }
-        let base = cut(&clean(&ascii), self.max_length);
+        let mut base = cut(&clean(&ascii), self.max_length);
+        if self.offensive(&base, allowed, true) {
+            base.clear();
+        }
 
         if !base.is_empty() && self.acceptable(&base) {
             list.push(base.clone());
@@ -734,7 +843,7 @@ impl UsernameGenerator {
         list
     }
 
-    fn problems(&self, username: &str) -> Vec<String> {
+    fn problems(&self, username: &str, allowed: &[&str]) -> Vec<String> {
         let mut problems = Vec::new();
 
         let mut characters: Vec<String> = Vec::new();
@@ -784,7 +893,64 @@ impl UsernameGenerator {
             problems.push(format!("\"{username}\" is reserved."));
         }
 
+        if self.offensive(username, allowed, true) {
+            problems.push("Choose a username without offensive words.".to_string());
+        }
+
         problems
+    }
+
+    /// The blocked words in the person's own name, which their usernames may contain.
+    fn allowed_words(&self, values: &Values) -> Vec<&str> {
+        let split = if self.separator == Separator::None {
+            " "
+        } else {
+            self.separator.as_str()
+        };
+        let parts: Vec<String> = [values.first.as_str(), values.last.as_str()]
+            .into_iter()
+            .chain(values.middle.split(split))
+            .map(|part| part.chars().filter(char::is_ascii_lowercase).collect())
+            .collect();
+
+        self.blocked_words
+            .iter()
+            .filter(|word| parts.iter().any(|part| part.contains(word.as_str())))
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Whether a part of the username between separators and digits starts or ends with a
+    /// blocked word, or its letters together are one ("a.nal"). A typed username is also read
+    /// with digits as letters ("sh1t").
+    fn offensive(&self, username: &str, allowed: &[&str], typed: bool) -> bool {
+        let read: String = username
+            .chars()
+            .map(|c| match c {
+                '0' if typed => 'o',
+                '1' if typed => 'i',
+                '3' if typed => 'e',
+                '4' | '@' if typed => 'a',
+                '5' | '$' if typed => 's',
+                '7' if typed => 't',
+                _ => c,
+            })
+            .collect();
+        let parts: Vec<&str> = read
+            .split(|c: char| !c.is_ascii_lowercase())
+            .filter(|part| !part.is_empty())
+            .collect();
+        let letters = parts.concat();
+
+        self.blocked_words
+            .iter()
+            .filter(|word| !allowed.contains(&word.as_str()))
+            .any(|word| {
+                letters == *word
+                    || parts.iter().any(|part| {
+                        part.starts_with(word.as_str()) || part.ends_with(word.as_str())
+                    })
+            })
     }
 
     /// The generator with the taken callbacks given whole addresses at the domain.
@@ -839,7 +1005,7 @@ impl UsernameGenerator {
         let last = parsed
             .family
             .as_deref()
-            .map(romanize_family)
+            .map(|family| romanize_family_in(family, self.chinese_dialect))
             .unwrap_or_default();
         let middles: Vec<String> = parsed
             .middle

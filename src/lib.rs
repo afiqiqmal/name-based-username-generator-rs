@@ -19,4 +19,4 @@ mod thai;
 
 pub use generator::{Name, Separator, UsernameCheck, UsernameGenerator, UsernameUnavailable};
 pub use parser::{NameOrder, NameParser, ParsedName};
-pub use romanizer::{romanize, romanize_family};
+pub use romanizer::{ChineseDialect, romanize, romanize_family, romanize_family_in};

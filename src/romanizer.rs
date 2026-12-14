@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::data::{
-    ARMENIAN, COMMON_NAMES, CYRILLIC, JAPANESE_GIVEN, JAPANESE_SURNAMES, KOREAN_SURNAMES,
-    LATIN_EXTRA, UKRAINIAN,
+    ARMENIAN, CANTONESE_SURNAMES, COMMON_NAMES, CYRILLIC, HOKKIEN_SURNAMES, JAPANESE_GIVEN,
+    JAPANESE_SURNAMES, KOREAN_SURNAMES, LATIN_EXTRA, UKRAINIAN,
 };
 
 static COMMON: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
@@ -25,6 +25,23 @@ static JAPANESE_SURNAME: LazyLock<HashMap<&'static str, &'static str>> =
     LazyLock::new(|| JAPANESE_SURNAMES.iter().copied().collect());
 static JAPANESE_GIVEN_NAME: LazyLock<HashMap<&'static str, &'static str>> =
     LazyLock::new(|| JAPANESE_GIVEN.iter().copied().collect());
+
+static HOKKIEN: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| HOKKIEN_SURNAMES.iter().copied().collect());
+static CANTONESE: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| CANTONESE_SURNAMES.iter().copied().collect());
+
+/// How Chinese surnames written in Chinese characters are spelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChineseDialect {
+    /// Mandarin pinyin: 陈 is "chen", 黄 "huang".
+    #[default]
+    Mandarin,
+    /// As Hokkien speakers in Malaysia and Singapore spell them: 陈 is "tan", 黄 "ng", 林 "lim".
+    Hokkien,
+    /// As Cantonese speakers in Malaysia and Singapore spell them: 陈 is "chan", 黄 "wong", 林 "lam".
+    Cantonese,
+}
 
 pub(crate) fn is_japanese_surname(word: &str) -> bool {
     JAPANESE_SURNAME.contains_key(word)
@@ -151,7 +168,21 @@ pub fn romanize(text: &str) -> String {
 /// Like [`romanize`], with Korean surnames in their customary spelling (김 is "kim", not "gim")
 /// and common Japanese surnames in kanji read as Japanese (山田 is "yamada").
 pub fn romanize_family(family: &str) -> String {
-    match KOREAN.get(family).or_else(|| JAPANESE_SURNAME.get(family)) {
+    romanize_family_in(family, ChineseDialect::Mandarin)
+}
+
+/// Like [`romanize_family`], with Chinese surnames in the given dialect (陈 is "tan" in Hokkien).
+pub fn romanize_family_in(family: &str, dialect: ChineseDialect) -> String {
+    let dialectal = match dialect {
+        ChineseDialect::Mandarin => None,
+        ChineseDialect::Hokkien => HOKKIEN.get(family),
+        ChineseDialect::Cantonese => CANTONESE.get(family),
+    };
+    match KOREAN
+        .get(family)
+        .or_else(|| JAPANESE_SURNAME.get(family))
+        .or(dialectal)
+    {
         Some(latin) => latin.to_string(),
         None => romanize(family),
     }

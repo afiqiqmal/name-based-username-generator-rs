@@ -42,6 +42,10 @@ foreach ($cases as $c) {
     $c['parsed'] = ['given' => $p->given, 'middle' => $p->middle, 'family' => $p->family, 'patronymic' => $p->patronymic, 'order' => $p->order->name];
     $c['dotted'] = $dot->suggest($c['name'], 9);
     $c['plain'] = $plain->suggest($c['name'], 5);
+    $c['dialects'] = [
+        $plain->chineseDialect(Afiqiqmal\UsernameGenerator\ChineseDialect::Hokkien)->suggest($c['name'], 3),
+        $plain->chineseDialect(Afiqiqmal\UsernameGenerator\ChineseDialect::Cantonese)->suggest($c['name'], 3),
+    ];
     $c['display'] = $plain->displayName($c['name']);
     $c['initials'] = [$plain->initials($c['name']), $plain->initials($c['name'], 3)];
     $check = $plain->check($c['name'], $c['name'], 3);

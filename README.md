@@ -18,7 +18,7 @@ generator.generate("김민준")?;                  // minjun.kim
 generator.generate("José María García")?;      // jose.garcia
 ```
 
-This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,264 names.
+This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,285 names.
 
 It is pure Rust: no ICU or other system library, so it also runs where the PHP package's `intl` extension isn't available. Generating one username takes about 10 µs.
 
@@ -87,7 +87,7 @@ Checking and saving are separate steps, so two sign-ups at the same moment can g
 ## Options
 
 ```rust
-use name_based_username_generator::{NameOrder, Separator, UsernameGenerator};
+use name_based_username_generator::{ChineseDialect, NameOrder, Separator, UsernameGenerator};
 
 let generator = UsernameGenerator::new()
     .separator(Separator::Underscore)  // None (default), Dot, Underscore, Hyphen
@@ -97,6 +97,8 @@ let generator = UsernameGenerator::new()
     .fallback("member")                // for names with no letters: member1, member2…
     .skip_name_prefixes(true)          // Mohd, Muhammad, Wan, Nik, Syed, Tengku… are left out
     .order(NameOrder::Auto)            // or GivenFirst, FamilyFirst
+    .chinese_dialect(ChineseDialect::Hokkien)  // Mandarin (default), Hokkien, Cantonese
+    .blocked_words(["badword"])        // replaces the default offensive-word list; empty turns it off
     .seed(42);                         // repeatable random numbers, for tests
 ```
 
@@ -116,6 +118,40 @@ let generator = UsernameGenerator::new()
 Placeholders: `{first}` `{last}` `{middle}` (all middle names) `{f}` `{l}` `{m}` (initials) `{initials}` `{sep}`. A pattern is skipped when a placeholder it uses is empty for the name.
 
 `patterns` also replaces the list for names with bin, binti, a/l, s/o…, where `{last}` is the father's name. Call `patronymic_patterns` after it to set that list separately.
+
+### Chinese surnames in Hokkien or Cantonese
+
+Malaysian and Singaporean Chinese usually spell their surname the Hokkien or Cantonese way, not in Mandarin pinyin. Names in Chinese characters can follow that:
+
+| Name | Mandarin (default) | `ChineseDialect::Hokkien` | `ChineseDialect::Cantonese` |
+|---|---|---|---|
+| 陈小明 | `xiaomingchen` | `xiaomingtan` | `xiaomingchan` |
+| 林志玲 | `zhilinglin` | `zhilinglim` | `zhilinglam` |
+| 黄伟 | `weihuang` | `weing` | `weiwong` |
+| 張學友 | `xueyouzhang` | `xueyouteo` | `xueyoucheong` |
+
+About 80 common surnames are covered, in simplified and traditional characters. The given name stays in pinyin, and names already written in Latin letters (`Tan Wei Ming`) are not changed. Families differ, so when people type their name in Latin letters too, that spelling is the one to use.
+
+### Offensive words
+
+Usernames that start or end with an offensive word, in English, Malay, Indonesian, Hokkien, Cantonese or Tamil, are skipped. Each part between separators and digits is checked, and the letters together (`a.nal`):
+
+- `Ana Lopez` gives `alopez`, not `analopez`; with a dot, `ana.lopez` is fine.
+- Words inside a name are not touched: `susan.allen`, `katarzyna.zielinski`.
+- Words in the person's own name are allowed: `Dick Smith` keeps `dicksmith`.
+
+`check()` reports them too (`Choose a username without offensive words.`), reading digits as letters (`sh1t`). A list can't catch every spelling (`xfuckx` gets through), so keep a way for users to report a username. `UsernameGenerator::DEFAULT_BLOCKED_WORDS` has the list; `blocked_words()` replaces it.
+
+## Many names at once
+
+For an import, `generate_many()` gives every name its own username, different from the others in the batch and from those taken, in the order given:
+
+```rust
+let usernames = generator.separator(Separator::Dot).generate_many(["Ahmad Hakim", "Ahmad Hakim", "Siti Aminah"])?;
+// ["ahmad.hakim", "a.hakim", "siti.aminah"]
+```
+
+Usernames given earlier in the batch are known without asking `taken` or `taken_in` again, so save the rows after the whole batch is generated.
 
 ## Separate name fields
 
@@ -227,7 +263,7 @@ The PHP package uses ICU for scripts it has no rules of its own for. This crate 
 cargo test
 ```
 
-`tests/fixtures/parity.json` is exported from the PHP package: 8,264 names from 79 cultures and scripts with the PHP package's parsing, usernames, display names, initials and checks. After changing the PHP package, export it again:
+`tests/fixtures/parity.json` is exported from the PHP package: 8,285 names from 79 cultures and scripts with the PHP package's parsing, usernames (also in Hokkien and Cantonese), display names, initials and checks. After changing the PHP package, export it again:
 
 ```bash
 php scripts/export-parity.php ../name-based-username-generator scripts/edge-names.json > tests/fixtures/parity.json

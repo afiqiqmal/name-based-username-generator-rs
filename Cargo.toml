@@ -1,6 +1,6 @@
 [package]
 name = "name-based-username-generator"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Generate usernames from people's real names in any culture and script: Malay, Chinese, Korean, Japanese, Vietnamese, Arabic, Indian, Cyrillic, Greek and more."

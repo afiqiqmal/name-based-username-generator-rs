@@ -1,7 +1,7 @@
 //! The Rust port gives the same results as the PHP package, for every name the PHP tests use.
 //! `tests/fixtures/parity.json` is exported from the PHP package.
 
-use name_based_username_generator::{NameOrder, Separator, UsernameGenerator};
+use name_based_username_generator::{ChineseDialect, NameOrder, Separator, UsernameGenerator};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -13,6 +13,7 @@ struct Case {
     parsed: Parsed,
     dotted: Vec<String>,
     plain: Vec<String>,
+    dialects: [Vec<String>; 2],
     display: String,
     initials: [String; 2],
     check: Check,
@@ -126,6 +127,23 @@ fn matches_the_php_package() {
             failures.push(format!(
                 "[{}] {} → {:?} / {:?}, PHP {:?} / {:?}",
                 case.group, case.name, suggested.0, suggested.1, case.dotted, case.plain
+            ));
+        }
+
+        let dialects = [
+            plain
+                .clone()
+                .chinese_dialect(ChineseDialect::Hokkien)
+                .suggest(&case.name, 3),
+            plain
+                .clone()
+                .chinese_dialect(ChineseDialect::Cantonese)
+                .suggest(&case.name, 3),
+        ];
+        if dialects != case.dialects {
+            failures.push(format!(
+                "[{}] {} in dialects {dialects:?}, PHP {:?}",
+                case.group, case.name, case.dialects
             ));
         }
 

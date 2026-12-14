@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use name_based_username_generator::{Name, NameOrder, NameParser, Separator, UsernameGenerator};
+use name_based_username_generator::{
+    ChineseDialect, Name, NameOrder, NameParser, Separator, UsernameGenerator,
+};
 
 fn make() -> UsernameGenerator {
     UsernameGenerator::new()
@@ -573,4 +575,129 @@ fn check_without_a_name() {
         generator.check("johnsmith", None, 0).suggestions,
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn chinese_dialects() {
+    let cases = [
+        ("陈小明", "xiaomingchen", "xiaomingtan", "xiaomingchan"),
+        ("陳小明", "xiaomingchen", "xiaomingtan", "xiaomingchan"),
+        ("黄伟", "weihuang", "weing", "weiwong"),
+        ("欧阳娜娜", "nanaouyang", "nanaouyang", "nanaauyong"),
+        (
+            "Chen Xiaoming",
+            "chenxiaoming",
+            "chenxiaoming",
+            "chenxiaoming",
+        ),
+    ];
+    for (name, mandarin, hokkien, cantonese) in cases {
+        let make = |dialect| make().chinese_dialect(dialect).generate(name).unwrap();
+        assert_eq!(make(ChineseDialect::Mandarin), mandarin);
+        assert_eq!(make(ChineseDialect::Hokkien), hokkien);
+        assert_eq!(make(ChineseDialect::Cantonese), cantonese);
+    }
+    assert_eq!(
+        make()
+            .chinese_dialect(ChineseDialect::Hokkien)
+            .initials("陈小明", 2),
+        "TX"
+    );
+}
+
+#[test]
+fn blocked_words() {
+    assert_eq!(
+        make().suggest("Ana Lopez", 3),
+        ["alopez", "lopezana", "ana"]
+    );
+    assert_eq!(make().generate("Susan Allen").unwrap(), "susanallen");
+    assert_eq!(make().generate("Dick Smith").unwrap(), "dicksmith");
+    assert_eq!(
+        make()
+            .separator(Separator::Dot)
+            .generate("Katarzyna Zieliński")
+            .unwrap(),
+        "katarzyna.zielinski"
+    );
+    assert_eq!(
+        make()
+            .blocked_words(["JOHNS"])
+            .generate("John Smith")
+            .unwrap(),
+        "jsmith"
+    );
+    assert_eq!(
+        make()
+            .blocked_words(Vec::<String>::new())
+            .generate("Ana Lopez")
+            .unwrap(),
+        "analopez"
+    );
+}
+
+#[test]
+fn check_finds_offensive_words() {
+    let problem = "Choose a username without offensive words.";
+    let cases = [
+        ("fuckyou", None, true),
+        ("john.dick", None, true),
+        ("sh1t.happens", None, true),
+        ("a.nal", None, true),
+        ("nazi88", None, true),
+        ("pukimak123", None, true),
+        ("susan.allen", None, false),
+        ("dick.smith", Some("Dick Smith"), false),
+        ("dick.smith", Some("John Smith"), true),
+    ];
+    for (username, name, offensive) in cases {
+        let check = make().check(username, name.map(Name::from), 2);
+        assert_eq!(
+            check.problems.iter().any(|p| p == problem),
+            offensive,
+            "{username}"
+        );
+    }
+}
+
+#[test]
+fn generate_many_gives_each_name_its_own_username() {
+    let generator = make()
+        .separator(Separator::Dot)
+        .taken(|u| u == "ahmad.hakim");
+
+    assert_eq!(
+        generator
+            .generate_many([
+                Name::from("Ahmad Hakim"),
+                Name::from("Ahmad Hakim"),
+                Name::parts("Ahmad", "Hakim"),
+                Name::from("Siti Aminah"),
+            ])
+            .unwrap(),
+        ["a.hakim", "ahmad.h", "hakim.ahmad", "siti.aminah"]
+    );
+    assert!(make().generate_many(Vec::<&str>::new()).unwrap().is_empty());
+}
+
+#[test]
+fn generate_many_with_batch_check() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let generator = make()
+        .separator(Separator::Dot)
+        .taken_in(move |candidates: &[String]| {
+            seen.lock().unwrap().push(candidates.to_vec());
+            ["ahmad.hakim"]
+        });
+
+    assert_eq!(
+        generator
+            .generate_many(["Ahmad Hakim", "Ahmad Hakim"])
+            .unwrap(),
+        ["a.hakim", "ahmad.h"]
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert!(!asked[1].contains(&"a.hakim".to_string()));
 }
