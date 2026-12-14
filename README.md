@@ -160,4 +160,4 @@ php scripts/export-parity.php ../name-based-username-generator scripts/edge-name
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
