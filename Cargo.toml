@@ -1,0 +1,24 @@
+[package]
+name = "name-based-username-generator"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Generate usernames from people's real names in any culture and script: Malay, Chinese, Korean, Japanese, Vietnamese, Arabic, Indian, Cyrillic, Greek and more."
+license = "MIT"
+authors = ["Hafiq"]
+repository = "https://github.com/afiqiqmal/name-based-username-generator-rs"
+homepage = "https://github.com/afiqiqmal/name-based-username-generator-rs"
+documentation = "https://docs.rs/name-based-username-generator"
+readme = "README.md"
+keywords = ["username", "generator", "names", "transliteration", "i18n"]
+categories = ["text-processing", "internationalization"]
+exclude = ["/tests/fixtures", "/.github", "/scripts"]
+
+[dependencies]
+any_ascii = "0.3.3"
+regex = "1.13.2"
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

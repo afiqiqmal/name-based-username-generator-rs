@@ -1,0 +1,21 @@
+//! Generate usernames from people's real names in any culture and script.
+//!
+//! ```
+//! use name_based_username_generator::{Separator, UsernameGenerator};
+//!
+//! let generator = UsernameGenerator::new().separator(Separator::Dot);
+//!
+//! assert_eq!(generator.generate("José María García").unwrap(), "jose.garcia");
+//! assert_eq!(generator.suggest("Ahmad Hakim bin Ismail", 3), ["ahmad.hakim", "ahmad.ismail", "a.hakim"]);
+//! ```
+
+mod data;
+mod generator;
+mod indic;
+mod kana;
+mod parser;
+mod romanizer;
+
+pub use generator::{Separator, UsernameGenerator, UsernameUnavailable};
+pub use parser::{NameOrder, NameParser, ParsedName};
+pub use romanizer::{romanize, romanize_family};
