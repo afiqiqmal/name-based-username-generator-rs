@@ -767,7 +767,7 @@ impl UsernameGenerator {
         }
 
         let base = base.unwrap_or_else(|| self.fallback.clone());
-        self.add_numbered(&mut list, base, true);
+        self.add_numbered(&mut list, base);
         list
     }
 
@@ -796,15 +796,9 @@ impl UsernameGenerator {
     }
 
     /// The base with 1 to 9 added, and random numbers after them.
-    /// `checked` is false for a typed username, numbered without the blocked-word check.
-    fn add_numbered(&self, list: &mut Candidates, base: String, checked: bool) {
+    fn add_numbered(&self, list: &mut Candidates, base: String) {
         for n in 1..=9 {
-            let number = n.to_string();
-            let candidate = if checked {
-                self.numbered(&base, &number, &list.allowed)
-            } else {
-                cut(&base, self.max_length.saturating_sub(number.len())) + &number
-            };
+            let candidate = self.numbered(&base, &n.to_string(), &list.allowed);
             if self.acceptable(&candidate) {
                 list.push(candidate);
             }
@@ -842,7 +836,7 @@ impl UsernameGenerator {
         if base.is_empty() {
             list.attempt = self.max_attempts;
         } else {
-            self.add_numbered(&mut list, base, false);
+            self.add_numbered(&mut list, base);
         }
 
         if let Some(name) = name {

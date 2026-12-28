@@ -768,3 +768,16 @@ fn check_only_suggests_usernames_it_accepts() {
         assert!(check.problems.is_empty(), "{suggestion}");
     }
 }
+
+#[test]
+fn check_numbers_a_long_username_without_leaving_a_blocked_word() {
+    let name = "Mohammed bin Salman Al Saud";
+    let suggestions = make()
+        .check("mohammedbinsalmanalsaud", Some(name.into()), 9)
+        .suggestions;
+    assert_eq!(suggestions.len(), 9);
+    for suggestion in suggestions {
+        let check = make().check(&suggestion, Some(name.into()), 0);
+        assert!(check.problems.is_empty(), "{suggestion}");
+    }
+}

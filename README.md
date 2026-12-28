@@ -18,7 +18,7 @@ generator.generate("김민준")?;                  // minjun.kim
 generator.generate("José María García")?;      // jose.garcia
 ```
 
-This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,285 names.
+This is the Rust version of the PHP package [afiqiqmal/name-based-username-generator](https://github.com/afiqiqmal/name-based-username-generator). It gives the same usernames: its tests compare it with the PHP package on 8,291 names.
 
 It is pure Rust: no ICU or other system library, so it also runs where the PHP package's `intl` extension isn't available. Generating one username takes about 10 µs.
 
@@ -263,7 +263,7 @@ The PHP package uses ICU for scripts it has no rules of its own for. This crate 
 cargo test
 ```
 
-`tests/fixtures/parity.json` is exported from the PHP package: 8,285 names from 79 cultures and scripts with the PHP package's parsing, usernames (also in Hokkien and Cantonese), display names, initials and checks. After changing the PHP package, export it again:
+`tests/fixtures/parity.json` is exported from the PHP package: 8,291 names from 79 cultures and scripts with the PHP package's parsing, usernames (also in Hokkien and Cantonese), display names, initials and checks. After changing the PHP package, export it again:
 
 ```bash
 php scripts/export-parity.php ../name-based-username-generator scripts/edge-names.json > tests/fixtures/parity.json
