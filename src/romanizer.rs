@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::data::{
@@ -15,6 +16,17 @@ static COMMON: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
         .iter()
         .map(|&(name, latin)| (normalize_abjad(name), latin))
         .collect()
+});
+
+/// Superscript, circled and other such numbers, which the PHP package leaves out. Fractions and
+/// the numbers it does spell ("½", "⑴") are kept.
+static OTHER_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"[\p{No}--[\x{BC}-\x{BE}\x{9F4}-\x{9F9}\x{B72}-\x{B77}\x{C78}-\x{C7E}\x{D70}-\x{D78}",
+        r"\x{1369}-\x{137C}\x{2150}-\x{215F}\x{2189}\x{2474}-\x{249B}\x{10A7D}\x{10A9D}\x{11C6C}",
+        r"\x{11FD4}\x{1F100}-\x{1F10A}]]",
+    ))
+    .unwrap()
 });
 
 static KOREAN: LazyLock<HashMap<&'static str, &'static str>> =
@@ -201,6 +213,7 @@ fn romanize_word(word: &str) -> String {
         return known.to_string();
     }
 
+    let word: &str = &OTHER_NUMBER.replace_all(word, "");
     let script =
         |range: std::ops::RangeInclusive<u32>| word.chars().any(|c| range.contains(&(c as u32)));
 

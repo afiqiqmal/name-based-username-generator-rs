@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::data::{
     DEFAULT_BLOCKED_WORDS, DEFAULT_PATRONYMIC_PATTERNS, DEFAULT_PATTERNS, DEFAULT_RESERVED,
@@ -711,6 +712,9 @@ impl UsernameGenerator {
             for candidate in batch {
                 if used.contains(candidate)
                     || self.taken.as_ref().is_some_and(|taken| taken(candidate))
+                    || (list.typed
+                        && self.offensive(candidate, &list.allowed(), true)
+                        && !self.offensive(candidate, &list.allowed(), false))
                 {
                     continue;
                 }
@@ -753,21 +757,25 @@ impl UsernameGenerator {
         }
 
         // A long name whose every pattern is too long: the best one, shortened.
+        list.allowed = allowed.iter().map(|w| w.to_string()).collect();
         if let Some(best) = base.as_mut().filter(|_| list.items.is_empty()) {
-            *best = cut(best, self.max_length);
-            if self.acceptable(best) {
-                list.push(best.clone());
+            let short = self.inoffensive_cut(best, self.max_length, &allowed);
+            if self.acceptable(&short) {
+                list.push(short);
             }
+            *best = cut(best, self.max_length);
         }
 
         let base = base.unwrap_or_else(|| self.fallback.clone());
-        self.add_numbered(&mut list, base);
+        self.add_numbered(&mut list, base, true);
         list
     }
 
     fn empty_candidates(&self) -> Candidates {
         Candidates {
             items: Vec::new(),
+            allowed: Vec::new(),
+            typed: false,
             seen: HashSet::new(),
             limit: self.max_attempts,
             base: String::new(),
@@ -788,9 +796,15 @@ impl UsernameGenerator {
     }
 
     /// The base with 1 to 9 added, and random numbers after them.
-    fn add_numbered(&self, list: &mut Candidates, base: String) {
+    /// `checked` is false for a typed username, numbered without the blocked-word check.
+    fn add_numbered(&self, list: &mut Candidates, base: String, checked: bool) {
         for n in 1..=9 {
-            let candidate = self.numbered(&base, &n.to_string());
+            let number = n.to_string();
+            let candidate = if checked {
+                self.numbered(&base, &number, &list.allowed)
+            } else {
+                cut(&base, self.max_length.saturating_sub(number.len())) + &number
+            };
             if self.acceptable(&candidate) {
                 list.push(candidate);
             }
@@ -804,6 +818,7 @@ impl UsernameGenerator {
     /// then the typed one with random numbers when there is no name.
     fn similar(&self, username: &str, name: Option<Name>, allowed: &[&str]) -> Candidates {
         let mut list = self.empty_candidates();
+        list.allowed = allowed.iter().map(|w| w.to_string()).collect();
         list.seen.insert(username.to_string());
 
         let mut ascii = String::new();
@@ -827,7 +842,7 @@ impl UsernameGenerator {
         if base.is_empty() {
             list.attempt = self.max_attempts;
         } else {
-            self.add_numbered(&mut list, base);
+            self.add_numbered(&mut list, base, false);
         }
 
         if let Some(name) = name {
@@ -840,6 +855,8 @@ impl UsernameGenerator {
             list.attempt = 0;
         }
 
+        // A number that check() reads as a letter can spell a word: "naz1" is "nazi".
+        list.typed = true;
         list
     }
 
@@ -902,14 +919,9 @@ impl UsernameGenerator {
 
     /// The blocked words in the person's own name, which their usernames may contain.
     fn allowed_words(&self, values: &Values) -> Vec<&str> {
-        let split = if self.separator == Separator::None {
-            " "
-        } else {
-            self.separator.as_str()
-        };
         let parts: Vec<String> = [values.first.as_str(), values.last.as_str()]
             .into_iter()
-            .chain(values.middle.split(split))
+            .chain(values.middles.iter().map(String::as_str))
             .map(|part| part.chars().filter(char::is_ascii_lowercase).collect())
             .collect();
 
@@ -987,12 +999,18 @@ impl UsernameGenerator {
     /// The numbers get one digit longer every ten tries, and long enough to reach the minimum length.
     fn add_random(&self, list: &mut Candidates) -> bool {
         while !list.full() && list.attempt < self.max_attempts {
-            let digits = (2 + list.attempt / 10).max(list.shortfall).min(9) as u32;
+            let digits = (2 + list.attempt / 10).min(9).max(list.shortfall);
+            let head = digits.min(9) as u32;
             list.attempt += 1;
-            let number = list
+            let mut number = list
                 .random
-                .between(10u64.pow(digits - 1), 10u64.pow(digits) - 1);
-            let candidate = self.numbered(&list.base, &number.to_string());
+                .between(10u64.pow(head - 1), 10u64.pow(head) - 1)
+                .to_string();
+            // A minimum length more than 9 digits past the name.
+            while number.len() < digits {
+                number += &list.random.between(0, 9).to_string();
+            }
+            let candidate = self.numbered(&list.base, &number, &list.allowed);
             if self.acceptable(&candidate) && list.push(candidate) {
                 return true;
             }
@@ -1027,6 +1045,7 @@ impl UsernameGenerator {
             m: middles.first().map(|m| initial(m)).unwrap_or_default(),
             middle: middles.join(self.separator.as_str()),
             initials,
+            middles,
             first,
             last,
         }
@@ -1073,8 +1092,19 @@ impl UsernameGenerator {
         Some(clean(&rendered.to_ascii_lowercase())).filter(|c| !c.is_empty())
     }
 
-    fn numbered(&self, base: &str, number: &str) -> String {
-        cut(base, self.max_length.saturating_sub(number.len())) + number
+    fn numbered(&self, base: &str, number: &str, allowed: &[String]) -> String {
+        let allowed: Vec<&str> = allowed.iter().map(String::as_str).collect();
+        let length = self.max_length.saturating_sub(number.len());
+        self.inoffensive_cut(base, length, &allowed) + number
+    }
+
+    /// The value cut to the length, and further while cutting leaves a blocked word at an end.
+    fn inoffensive_cut(&self, value: &str, length: usize, allowed: &[&str]) -> String {
+        let mut short = cut(value, length);
+        while !short.is_empty() && short != value && self.offensive(&short, allowed, false) {
+            short = cut(&short, short.len() - 1);
+        }
+        short
     }
 
     fn acceptable(&self, candidate: &str) -> bool {
@@ -1087,6 +1117,7 @@ struct Values {
     first: String,
     last: String,
     middle: String,
+    middles: Vec<String>,
     f: String,
     l: String,
     m: String,
@@ -1095,6 +1126,10 @@ struct Values {
 
 struct Candidates {
     items: Vec<String>,
+    /// Blocked words in the person's own name.
+    allowed: Vec<String>,
+    /// Whether to leave out what `check` would reject.
+    typed: bool,
     seen: HashSet<String>,
     limit: usize,
     base: String,
@@ -1104,6 +1139,10 @@ struct Candidates {
 }
 
 impl Candidates {
+    fn allowed(&self) -> Vec<&str> {
+        self.allowed.iter().map(String::as_str).collect()
+    }
+
     fn push(&mut self, candidate: String) -> bool {
         let added = !self.full() && self.seen.insert(candidate.clone());
         if added {
@@ -1230,7 +1269,18 @@ fn capitalize(word: &str, first: bool) -> String {
     for (i, &c) in chars.iter().enumerate() {
         let previous = i.checked_sub(1).map(|j| chars[j]);
         // A word starts after anything but a letter, digit or apostrophe: "jean-paul" is "Jean-Paul".
-        let starts_word = previous.is_none_or(|p| !p.is_alphanumeric() && !matches!(p, '\'' | '’'));
+        // A combining mark stays in the word of the letter it is on: "i̇lkay" from "İLKAY".
+        let starts_word = previous.is_none_or(|p| {
+            if is_combining_mark(p) {
+                !chars[..i]
+                    .iter()
+                    .rev()
+                    .find(|&&b| !is_combining_mark(b))
+                    .is_some_and(|b| b.is_lowercase() || b.is_uppercase())
+            } else {
+                !p.is_alphanumeric() && !matches!(p, '\'' | '’')
+            }
+        });
         // O'Brien, D'Angelo.
         let after_o_apostrophe = i >= 2
             && matches!(chars[i - 1], '\'' | '’')
@@ -1254,7 +1304,12 @@ fn title_case(c: char, out: &mut String) {
         'ǉ' | 'Ǉ' => out.push('ǈ'),
         'ǌ' | 'Ǌ' => out.push('ǋ'),
         'ǳ' | 'Ǳ' => out.push('ǲ'),
-        _ => out.extend(c.to_uppercase()),
+        // "ß" is "Ss" and "ﬁ" "Fi": only the first letter of a longer capital stays one.
+        _ => {
+            let mut upper = c.to_uppercase();
+            out.extend(upper.next());
+            out.extend(upper.flat_map(char::to_lowercase));
+        }
     }
 }
 

@@ -701,3 +701,70 @@ fn generate_many_with_batch_check() {
     assert_eq!(asked.len(), 2);
     assert!(!asked[1].contains(&"a.hakim".to_string()));
 }
+
+#[test]
+fn cutting_and_numbering_do_not_leave_a_blocked_word() {
+    let suggestions = make().max_length(10).suggest("Bianca Nalbandian", 20);
+    assert_eq!(suggestions.len(), 20);
+    assert!(
+        !suggestions.iter().any(|s| s
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .ends_with("anal")),
+        "{suggestions:?}"
+    );
+    let joined = make().patterns(["{first}{last}"]);
+    assert_eq!(
+        joined
+            .clone()
+            .max_length(9)
+            .generate("Bianca Nalbandian")
+            .unwrap(),
+        "biancana"
+    );
+    // A blocked word inside one part of the name is still allowed after cutting.
+    assert_eq!(
+        joined.max_length(7).generate("Dick Smith").unwrap(),
+        "dicksmi"
+    );
+}
+
+#[test]
+fn a_blocked_word_across_two_middle_names_is_not_allowed() {
+    let suggestions = make().suggest("Ali Ana Lim bin Omar", 9);
+    assert!(!suggestions.contains(&"analim".to_string()));
+}
+
+#[test]
+fn minimum_length_far_beyond_the_name() {
+    let username = make().length(15, 20).generate("Al").unwrap();
+    assert!((15..=20).contains(&username.len()), "{username}");
+    assert!(username.starts_with("al"), "{username}");
+}
+
+#[test]
+fn superscript_and_circled_numbers_are_left_out() {
+    assert_eq!(make().generate("John Smith ²").unwrap(), "johnsmith");
+    assert_eq!(make().generate("①②③").unwrap(), "user1");
+}
+
+#[test]
+fn display_name_capitalizes_only_first_letters() {
+    for (name, shown) in [
+        ("ﬁona ﬂynn", "Fiona Flynn"),
+        ("İLKAY Ray", "I\u{307}lkay Ray"),
+        ("ß Weiss", "Ss Weiss"),
+    ] {
+        assert_eq!(make().display_name(name), shown);
+    }
+}
+
+#[test]
+fn check_only_suggests_usernames_it_accepts() {
+    let generator = make().taken(|username| username == "naz");
+    let suggestions = generator.check("naz", Some("Naz".into()), 5).suggestions;
+    assert_eq!(suggestions.len(), 5);
+    for suggestion in suggestions {
+        let check = generator.check(&suggestion, Some("Naz".into()), 0);
+        assert!(check.problems.is_empty(), "{suggestion}");
+    }
+}

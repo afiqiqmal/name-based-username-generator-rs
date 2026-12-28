@@ -370,9 +370,15 @@ fn parse_romanized_east_asian(tokens: &[String]) -> Option<ParsedName> {
         return None;
     }
 
-    for (i, key) in keys.iter().enumerate() {
+    // Only syllables may follow the family name: check once, not again after every candidate.
+    let last_other = tokens
+        .iter()
+        .rposition(|t| !all_syllables(std::slice::from_ref(t)))
+        .unwrap_or(0);
+
+    for (i, key) in keys.iter().enumerate().skip(last_other) {
         let rest = &tokens[i + 1..];
-        if rest.is_empty() || !is(ROMANIZED_SURNAMES, key) || !all_syllables(rest) {
+        if rest.is_empty() || !is(ROMANIZED_SURNAMES, key) {
             continue;
         }
 
